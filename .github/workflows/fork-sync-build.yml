@@ -1,0 +1,270 @@
+# NOTE: This workflow is ONLY for personal Fork auto-sync & build.
+# Exclude this file when opening an upstream PR (e.g. branch `pr/lazy-play-privacy`).
+
+name: Fork Sync & Build (Lazy Play Privacy)
+
+on:
+    schedule:
+        # Daily at 02:00 UTC (10:00 CST)
+        - cron: "0 2 * * *"
+    workflow_dispatch:
+        inputs:
+            upstream_ref:
+                description: "Upstream ref to sync (empty = latest tag, or e.g. main / 2.2.2)"
+                required: false
+                default: ""
+                type: string
+            force_build:
+                description: "Force build even if already synced"
+                required: false
+                default: false
+                type: boolean
+            build_android:
+                description: "Build Android APKs"
+                required: false
+                default: true
+                type: boolean
+            build_win_x64:
+                description: "Build Windows x64"
+                required: false
+                default: false
+                type: boolean
+            create_release:
+                description: "Publish GitHub Release"
+                required: false
+                default: true
+                type: boolean
+
+jobs:
+    sync-and-test:
+        if: github.repository != 'bggRGjQaUbCoE/PiliPlus'
+        name: Sync Upstream & Run Plugin Tests
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+            issues: write
+        outputs:
+            should_build: ${{ steps.sync.outputs.should_build }}
+            release_tag: ${{ steps.sync.outputs.release_tag }}
+            target_ref: ${{ steps.sync.outputs.target_ref }}
+
+        steps:
+            - name: Checkout fork
+              uses: actions/checkout@v7
+              with:
+                  fetch-depth: 0
+                  token: ${{ secrets.SYNC_PAT || github.token }}
+
+            - name: Rebase onto upstream
+              id: sync
+              env:
+                  GH_TOKEN: ${{ secrets.SYNC_PAT || github.token }}
+                  INPUT_REF: ${{ github.event.inputs.upstream_ref }}
+                  FORCE_BUILD: ${{ github.event.inputs.force_build }}
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  git config user.name "github-actions[bot]"
+                  git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+                  git remote add upstream https://github.com/bggRGjQaUbCoE/PiliPlus.git || true
+                  git fetch upstream main --tags --force
+
+                  if [ -n "${INPUT_REF}" ]; then
+                    if [ "${INPUT_REF}" = "main" ]; then
+                      TARGET_LABEL="main"
+                      TARGET_SHA="$(git rev-parse upstream/main)"
+                    else
+                      TARGET_LABEL="${INPUT_REF}"
+                      TARGET_SHA="$(git rev-parse "${INPUT_REF}^{commit}" 2>/dev/null || git rev-parse "upstream/${INPUT_REF}^{commit}")"
+                    fi
+                  else
+                    LATEST_TAG="$(git describe --tags --abbrev=0 upstream/main 2>/dev/null || true)"
+                    if [ -n "${LATEST_TAG}" ]; then
+                      TARGET_LABEL="${LATEST_TAG}"
+                      TARGET_SHA="$(git rev-parse "${LATEST_TAG}^{commit}")"
+                    else
+                      TARGET_LABEL="main"
+                      TARGET_SHA="$(git rev-parse upstream/main)"
+                    fi
+                  fi
+
+                  SHORT_SHA="${TARGET_SHA:0:7}"
+                  if [ "${TARGET_LABEL}" = "main" ]; then
+                    RELEASE_TAG="sync-${SHORT_SHA}-lazy"
+                  else
+                    RELEASE_TAG="${TARGET_LABEL}-lazy"
+                  fi
+
+                  echo "target_ref=${TARGET_LABEL}" >> "$GITHUB_OUTPUT"
+                  echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+
+                  if git merge-base --is-ancestor "${TARGET_SHA}" HEAD; then
+                    echo "Already up to date with ${TARGET_LABEL} (${SHORT_SHA})."
+                    if [ "${FORCE_BUILD}" = "true" ]; then
+                      echo "should_build=true" >> "$GITHUB_OUTPUT"
+                      echo "did_rebase=false" >> "$GITHUB_OUTPUT"
+                    else
+                      echo "should_build=false" >> "$GITHUB_OUTPUT"
+                      echo "did_rebase=false" >> "$GITHUB_OUTPUT"
+                    fi
+                    exit 0
+                  fi
+
+                  echo "Rebasing onto ${TARGET_LABEL} (${SHORT_SHA})..."
+                  if ! git rebase "${TARGET_SHA}"; then
+                    CONFLICTS="$(git diff --name-only --diff-filter=U || true)"
+                    git rebase --abort || true
+                    {
+                      echo "### Upstream rebase conflict"
+                      echo "Target: \`${TARGET_LABEL}\` (\`${SHORT_SHA}\`)"
+                      echo ""
+                      echo "Conflicting files:"
+                      echo '```'
+                      echo "${CONFLICTS}"
+                      echo '```'
+                    } >> "$GITHUB_STEP_SUMMARY"
+
+                    ISSUE_TITLE="Fork sync conflict: ${TARGET_LABEL}"
+                    EXISTING="$(gh issue list --state open --search "\"${ISSUE_TITLE}\" in:title" --json number --jq '.[0].number // empty' || true)"
+                    if [ -z "${EXISTING}" ]; then
+                      gh issue create \
+                        --title "${ISSUE_TITLE}" \
+                        --body "Automatic rebase onto upstream \`${TARGET_LABEL}\` (\`${SHORT_SHA}\`) failed with conflicts in:\n\n\`\`\`\n${CONFLICTS}\n\`\`\`\n\nWorkflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" || true
+                    fi
+                    exit 1
+                  fi
+
+                  echo "should_build=true" >> "$GITHUB_OUTPUT"
+                  echo "did_rebase=true" >> "$GITHUB_OUTPUT"
+
+            - name: Setup Flutter
+              if: steps.sync.outputs.did_rebase == 'true'
+              uses: subosito/flutter-action@v2
+              with:
+                  channel: stable
+                  flutter-version-file: pubspec.yaml
+                  cache: true
+
+            - name: Install Linux test dependencies
+              if: steps.sync.outputs.did_rebase == 'true'
+              shell: bash
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev
+
+            - name: Run plugin tests
+              if: steps.sync.outputs.did_rebase == 'true'
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  flutter pub get
+                  flutter test --no-pub test/plugin/lazy_play_privacy_test.dart
+
+            - name: Push rebased branch
+              if: steps.sync.outputs.did_rebase == 'true'
+              shell: bash
+              run: git push origin HEAD --force-with-lease
+
+    build-android:
+        needs: sync-and-test
+        if: >-
+            github.repository != 'bggRGjQaUbCoE/PiliPlus' &&
+            needs.sync-and-test.outputs.should_build == 'true' &&
+            (github.event_name == 'schedule' || github.event.inputs.build_android == 'true')
+        name: Release Android
+        runs-on: ubuntu-latest
+        permissions: write-all
+
+        steps:
+            - name: Checkout fork
+              uses: actions/checkout@v7
+              with:
+                  ref: ${{ github.ref_name }}
+                  fetch-depth: 0
+
+            - name: Setup Java
+              uses: actions/setup-java@v5
+              with:
+                  distribution: "zulu"
+                  java-version: "21"
+                  cache: "gradle"
+                  cache-dependency-path: |
+                      android/*.gradle*
+                      android/**/gradle-wrapper.properties
+
+            - name: Setup Flutter
+              uses: subosito/flutter-action@v2
+              with:
+                  channel: stable
+                  flutter-version-file: pubspec.yaml
+                  cache: true
+
+            - name: Apply Patch
+              shell: pwsh
+              run: lib/scripts/patch.ps1 android
+
+            - name: Write key
+              run: |
+                  if [ ! -z "${{ secrets.SIGN_KEYSTORE_BASE64 }}" ]; then
+                    echo "${{ secrets.SIGN_KEYSTORE_BASE64 }}" | base64 --decode > android/app/key.jks
+                    echo storeFile='key.jks' >> android/key.properties
+                    echo storePassword='${{ secrets.KEYSTORE_PASSWORD }}' >> android/key.properties
+                    echo keyAlias='${{ secrets.KEY_ALIAS }}' >> android/key.properties
+                    echo keyPassword='${{ secrets.KEY_PASSWORD }}' >> android/key.properties
+                  fi
+
+            - name: Set and Extract version
+              shell: pwsh
+              run: lib/scripts/build.ps1 android
+
+            - name: Flutter Build Release Apk
+              run: flutter build apk --release --split-per-abi --dart-define-from-file=pili_release.json --no-pub
+
+            - name: Rename
+              shell: bash
+              run: |
+                  for file in build/app/outputs/flutter-apk/app-*-release.apk; do
+                    abi=$(echo "$file" | sed -E 's|.*app-(.*)-release\.apk|\1|')
+                    mv "$file" "PiliPlus_android_${{ env.version }}_${abi}.apk"
+                  done
+
+            - name: Release
+              if: github.event_name == 'schedule' || github.event.inputs.create_release == 'true'
+              uses: softprops/action-gh-release@v3
+              with:
+                  tag_name: ${{ needs.sync-and-test.outputs.release_tag }}
+                  name: ${{ needs.sync-and-test.outputs.release_tag }}
+                  files: PiliPlus_android_*.apk
+
+            - name: Upload arm64-v8a
+              uses: actions/upload-artifact@v7
+              with:
+                  archive: false
+                  name: Android_arm64-v8a
+                  path: PiliPlus_android_*_arm64-v8a.apk
+
+            - name: Upload armeabi-v7a
+              uses: actions/upload-artifact@v7
+              with:
+                  archive: false
+                  name: Android_armeabi-v7a
+                  path: PiliPlus_android_*_armeabi-v7a.apk
+
+            - name: Upload x86_64
+              uses: actions/upload-artifact@v7
+              with:
+                  archive: false
+                  name: Android_x86_64
+                  path: PiliPlus_android_*_x86_64.apk
+
+    build-win-x64:
+        needs: sync-and-test
+        if: >-
+            github.repository != 'bggRGjQaUbCoE/PiliPlus' &&
+            needs.sync-and-test.outputs.should_build == 'true' &&
+            github.event.inputs.build_win_x64 == 'true'
+        uses: ./.github/workflows/win_x64.yml
+        permissions: write-all
+        with:
+            tag: ${{ github.event.inputs.create_release == 'true' && needs.sync-and-test.outputs.release_tag || '' }}
