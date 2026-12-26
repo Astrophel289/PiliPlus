@@ -26,6 +26,7 @@ import 'package:PiliPlus/pages/common/common_intro_controller.dart';
 import 'package:PiliPlus/pages/dynamics_repost/view.dart';
 import 'package:PiliPlus/pages/video/related/controller.dart';
 import 'package:PiliPlus/pages/video/reply/controller.dart';
+import 'package:PiliPlus/plugin/lazy_play_privacy/lazy_play_privacy_plugin.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_repeat.dart';
 import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/accounts.dart';
@@ -133,6 +134,11 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
       }
       videoDetail.value = response;
       updateIndex(data: response);
+      LazyPlayPrivacyPlugin.syncUgcDimensionIfDeferred(
+        videoDetailCtr,
+        response,
+        cid.rawValue,
+      );
       try {
         if (videoDetailCtr.cover.value.isEmpty ||
             (videoDetailCtr.videoUrl.isNullOrEmpty &&
@@ -527,7 +533,10 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
       int? cid = episode.cid;
       Dimension? dimension;
       if (cid == null) {
-        if (await SearchHttp.ab2cWithDimension(aid: aid, bvid: bvid)
+        if (await LazyPlayPrivacyPlugin.runWithSession(
+              videoDetailCtr,
+              () => SearchHttp.ab2cWithDimension(aid: aid, bvid: bvid),
+            )
             case final res?) {
           cid = res.cid;
           dimension = res.dimension;
@@ -558,16 +567,30 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
       }
 
       final lastBvid = videoDetailCtr.bvid;
+      final deferStream = LazyPlayPrivacyPlugin.shouldDeferStreamInit(
+        videoDetailCtr,
+      );
+      final prevNeedSyncView = LazyPlayPrivacyPlugin.takeNeedSyncViewOnPlay(
+        videoDetailCtr,
+      );
 
       videoDetailCtr
         ..plPlayerController.pause()
-        ..makeHeartBeat()
-        ..updateMediaListHistory(aid)
+        ..makeHeartBeat();
+      if (!deferStream) {
+        videoDetailCtr.updateMediaListHistory(aid);
+      }
+      videoDetailCtr
         ..onReset(isStein: isStein)
         ..bvid = bvid
         ..aid = aid
-        ..cid.value = cid
-        ..queryVideoUrl();
+        ..cid.value = cid;
+      LazyPlayPrivacyPlugin.updateSession(videoDetailCtr);
+      if (!deferStream) {
+        videoDetailCtr.queryVideoUrl();
+      } else {
+        LazyPlayPrivacyPlugin.markNeedSyncMediaListHistory(videoDetailCtr);
+      }
 
       if (lastBvid != bvid) {
         reload = true;
@@ -599,8 +622,18 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
         hasLater.value = videoDetailCtr.sourceType == SourceType.watchLater;
         queryVideoIntro();
       } else {
+        if (deferStream) {
+          LazyPlayPrivacyPlugin.restoreNeedSyncViewOnPlay(
+            videoDetailCtr,
+            prevNeedSyncView,
+          );
+        }
         updateIndex();
         if (episode is Part) {
+          LazyPlayPrivacyPlugin.syncDimensionIfDeferred(
+            videoDetailCtr,
+            episode.dimension,
+          );
           final videoDetail = this.videoDetail.value;
           videoPlayerServiceHandler?.onVideoDetailChange(
             episode,

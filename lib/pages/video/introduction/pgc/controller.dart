@@ -19,6 +19,7 @@ import 'package:PiliPlus/models_new/video/video_detail/stat_detail.dart';
 import 'package:PiliPlus/pages/common/common_intro_controller.dart';
 import 'package:PiliPlus/pages/dynamics_repost/view.dart';
 import 'package:PiliPlus/pages/video/reply/controller.dart';
+import 'package:PiliPlus/plugin/lazy_play_privacy/lazy_play_privacy_plugin.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_repeat.dart';
 import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/android/android_helper.dart';
@@ -285,7 +286,11 @@ class PgcIntroController extends CommonIntroController {
       final String bvid = episode.bvid ?? this.bvid;
       final int aid = episode.aid ?? IdUtils.bv2av(bvid);
       final int? cid =
-          episode.cid ?? await SearchHttp.ab2c(aid: aid, bvid: bvid);
+          episode.cid ??
+          await LazyPlayPrivacyPlugin.runWithSession(
+            videoDetailCtr,
+            () => SearchHttp.ab2c(aid: aid, bvid: bvid),
+          );
       if (cid == null) {
         return false;
       }
@@ -303,8 +308,11 @@ class PgcIntroController extends CommonIntroController {
         ..epId = epId
         ..bvid = bvid
         ..aid = aid
-        ..cid.value = cid
-        ..queryVideoUrl();
+        ..cid.value = cid;
+      LazyPlayPrivacyPlugin.updateSession(videoDetailCtr);
+      if (!LazyPlayPrivacyPlugin.shouldDeferStreamInit(videoDetailCtr)) {
+        videoDetailCtr.queryVideoUrl();
+      }
       if (cover != null && cover.isNotEmpty) {
         videoDetailCtr.cover.value = cover;
       }
@@ -503,6 +511,10 @@ class PgcIntroController extends CommonIntroController {
     videoDetail
       ..value.title = episode.showTitle
       ..refresh();
+    LazyPlayPrivacyPlugin.syncDimensionIfDeferred(
+      videoDetailCtr,
+      episode.dimension,
+    );
     videoPlayerServiceHandler?.onVideoDetailChange(
       episode,
       cid.value,
@@ -531,7 +543,10 @@ class PgcIntroController extends CommonIntroController {
     _changingSeason = true;
     SmartDialog.showLoading();
     try {
-      final res = await SearchHttp.pgcInfo(seasonId: seasonId, epId: epId);
+      final res = await LazyPlayPrivacyPlugin.runWithSession(
+        videoDetailCtr,
+        () => SearchHttp.pgcInfo(seasonId: seasonId, epId: epId),
+      );
       if (res case Success(:final response)) {
         final (EpisodeItem? episode, int? sectionIndex) = response
             .findEpisode();

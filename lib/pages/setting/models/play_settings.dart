@@ -77,6 +77,13 @@ List<SettingsModel> get playSettings => [
     defaultVal: false,
   ),
   const SwitchModel(
+    title: '未播放前延迟加载且匿名浏览',
+    subtitle: '关闭自动播放时，点击播放前不拉取视频流与初始化播放器，公开详情请求使用匿名身份',
+    leading: Icon(Icons.privacy_tip_outlined),
+    setKey: SettingBoxKey.lazyPlayPrivacy,
+    defaultVal: true,
+  ),
+  const SwitchModel(
     title: '全屏显示锁定按钮',
     leading: Icon(Icons.lock_outline),
     setKey: SettingBoxKey.showFsLockBtn,

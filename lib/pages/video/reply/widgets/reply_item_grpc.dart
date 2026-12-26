@@ -958,9 +958,10 @@ class ReplyItemGrpc extends StatelessWidget {
             final tag = getTag?.call() ?? Get.arguments?['heroTag'];
             if (tag != null) {
               final ctr = Get.find<VideoDetailController>(tag: tag);
-              isValid =
-                  DurationUtils.parseDuration(matchStr) * 1000 <=
-                  ctr.data.timeLength!;
+              if (ctr.timeLength case final timeLength?) {
+                isValid = DurationUtils.parseDuration(matchStr) * 1000 <=
+                    timeLength;
+              }
             }
           } catch (e) {
             if (kDebugMode) debugPrint('failed to validate: $e');

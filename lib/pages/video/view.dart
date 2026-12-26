@@ -55,6 +55,7 @@ import 'package:PiliPlus/pages/video/widgets/video_layout.dart';
 import 'package:PiliPlus/pages/video/widgets/video_layout_builder.dart';
 import 'package:PiliPlus/pages/video/widgets/video_layout_constraints.dart';
 import 'package:PiliPlus/pages/video/widgets/video_layout_v.dart';
+import 'package:PiliPlus/plugin/lazy_play_privacy/lazy_play_privacy_plugin.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_repeat.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
@@ -181,7 +182,11 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
 
   // 获取视频资源，初始化播放器
   void videoSourceInit() {
-    videoDetailController.queryVideoUrl(autoFullScreenFlag: true);
+    if (LazyPlayPrivacyPlugin.shouldQueryVideoUrlOnInit(
+      videoDetailController,
+    )) {
+      videoDetailController.queryVideoUrl(autoFullScreenFlag: true);
+    }
     if (videoDetailController.autoPlay) {
       plPlayerController = videoDetailController.plPlayerController;
       plPlayerController!
@@ -295,19 +300,10 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
 
   /// 未开启自动播放时触发播放
   Future<void>? handlePlay() {
-    if (!videoDetailController.isFileSource) {
-      if (videoDetailController.isQuerying) {
-        if (kDebugMode) debugPrint('handlePlay: querying');
-        return null;
-      }
-      if (videoDetailController.videoUrl == null ||
-          videoDetailController.audioUrl == null) {
-        if (kDebugMode) {
-          debugPrint('handlePlay: videoUrl/audioUrl not initialized');
-        }
-        videoDetailController.queryVideoUrl();
-        return null;
-      }
+    if (!videoDetailController.isFileSource &&
+        videoDetailController.isQuerying) {
+      if (kDebugMode) debugPrint('handlePlay: querying');
+      return null;
     }
     final plPlayerController = this.plPlayerController =
         videoDetailController.plPlayerController;
@@ -315,6 +311,11 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
     plPlayerController
       ..addStatusLister(playerListener)
       ..addPositionListener(positionListener);
+    if (!videoDetailController.isFileSource &&
+        (videoDetailController.videoUrl == null ||
+            videoDetailController.audioUrl == null)) {
+      return videoDetailController.queryVideoUrl(autoFullScreenFlag: true);
+    }
     if (plPlayerController.preInitPlayer) {
       if (plPlayerController.autoEnterFullScreen) {
         plPlayerController.triggerFullScreen();
@@ -441,12 +442,17 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
       ?..addStatusLister(playerListener)
       ..addPositionListener(positionListener);
     if (videoDetailController.autoPlay) {
-      videoDetailController.playerInit(
-        autoplay: videoDetailController.playerStatus?.isPlaying ?? false,
-      );
-    } else if (videoDetailController.plPlayerController.preInitPlayer &&
-        !videoDetailController.isQuerying &&
-        videoDetailController.videoUrl != null) {
+      if (videoDetailController.isFileSource ||
+          videoDetailController.videoUrl != null) {
+        videoDetailController.playerInit(
+          autoplay: videoDetailController.playerStatus?.isPlaying ?? false,
+        );
+      } else if (!videoDetailController.isQuerying) {
+        videoDetailController.queryVideoUrl();
+      }
+    } else if (LazyPlayPrivacyPlugin.shouldPreInitPlayerOnResume(
+      videoDetailController,
+    )) {
       videoDetailController.playerInit();
     }
   }
@@ -648,24 +654,15 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
   }
 
   void _overlayPlay() {
-    if (!videoDetailController.isFileSource) {
-      if (videoDetailController.isQuerying) {
-        if (kDebugMode) {
-          debugPrint('handlePlay: querying');
-        }
-        return;
-      }
-      if (videoDetailController.videoUrl == null ||
-          videoDetailController.audioUrl == null) {
-        if (kDebugMode) {
-          debugPrint('handlePlay: videoUrl/audioUrl not initialized');
-        }
-        videoDetailController.queryVideoUrl();
-        return;
-      }
-    }
-    if (plPlayerController == null ||
-        videoDetailController.playedTime == null) {
+    if (!videoDetailController.autoPlay || plPlayerController == null) {
+      handlePlay();
+    } else if (!videoDetailController.isFileSource &&
+        (videoDetailController.isQuerying ||
+            videoDetailController.videoUrl == null ||
+            videoDetailController.audioUrl == null)) {
+      handlePlay();
+    } else if (videoDetailController.playedTime == null &&
+        !videoDetailController.videoState.value) {
       handlePlay();
     } else {
       plPlayerController!.onDoubleTapCenter();

@@ -47,6 +47,7 @@ import 'package:PiliPlus/pages/video/medialist/view.dart';
 import 'package:PiliPlus/pages/video/note/view.dart';
 import 'package:PiliPlus/pages/video/post_panel/view.dart';
 import 'package:PiliPlus/pages/video/send_danmaku/view.dart';
+import 'package:PiliPlus/plugin/lazy_play_privacy/lazy_play_privacy_plugin.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/plugin/pl_player/models/heart_beat_type.dart';
@@ -115,7 +116,7 @@ class VideoDetailController extends GetxController
   late TabController tabCtr;
 
   // 请求返回的视频信息
-  late PlayUrlModel data;
+  PlayUrlModel data = PlayUrlModel();
   final RxBool videoState = false.obs;
 
   /// 播放器配置 画质 音质 解码格式
@@ -232,6 +233,37 @@ class VideoDetailController extends GetxController
     return true;
   }
 
+  void updateVideoDimension(Dimension? dimension) {
+    if (dimension != null && dimension.width > 0 && dimension.height > 0) {
+      _applyVideoDimension(dimension.width, dimension.height);
+    }
+  }
+
+  void _applyVideoDimension(int width, int height) {
+    final layoutInfo = Dimension.calcLayoutInfo(width, height);
+    final newRatio = layoutInfo.ratio;
+    final newIsVertical = layoutInfo.isVertical;
+    verticalLayout = layoutInfo.verticalLayout;
+    final needsRefresh = ratio != newRatio;
+    ratio = newRatio;
+
+    if (_nestedScrollController?.hasClients != true) {
+      if (isVertical.rawValue != newIsVertical) {
+        isVertical.value = newIsVertical;
+        _needRefreshOnDimensionChanged(newIsVertical);
+      }
+      return;
+    }
+    if (isVertical.rawValue != newIsVertical) {
+      isVertical.value = newIsVertical;
+      if (_needRefreshOnDimensionChanged(newIsVertical) || needsRefresh) {
+        _refreshPage();
+      }
+    } else if (needsRefresh) {
+      _refreshPage();
+    }
+  }
+
   @pragma('vm:notify-debugger-on-exception')
   void _setVideoHeight() {
     try {
@@ -255,28 +287,7 @@ class VideoDetailController extends GetxController
         }
       }
 
-      final layoutInfo = Dimension.calcLayoutInfo(width, height);
-      final newRatio = layoutInfo.ratio;
-      final newIsVertical = layoutInfo.isVertical;
-      verticalLayout = layoutInfo.verticalLayout;
-      final needsRefresh = ratio != newRatio;
-      ratio = newRatio;
-
-      if (_nestedScrollController?.hasClients != true) {
-        if (isVertical.rawValue != newIsVertical) {
-          isVertical.value = newIsVertical;
-          _needRefreshOnDimensionChanged(newIsVertical);
-        }
-        return;
-      }
-      if (isVertical.rawValue != newIsVertical) {
-        isVertical.value = newIsVertical;
-        if (_needRefreshOnDimensionChanged(newIsVertical) || needsRefresh) {
-          _refreshPage();
-        }
-      } else if (needsRefresh) {
-        _refreshPage();
-      }
+      _applyVideoDimension(width, height);
     } catch (_) {}
   }
 
@@ -389,6 +400,7 @@ class VideoDetailController extends GetxController
           ? 1
           : 0,
     );
+    LazyPlayPrivacyPlugin.registerSession(this);
   }
 
   Future<void> getMediaList({
@@ -522,7 +534,7 @@ class VideoDetailController extends GetxController
   @override
   late final RxString videoLabel = ''.obs;
   @override
-  int? get timeLength => data.timeLength;
+  int? get timeLength => LazyPlayPrivacyPlugin.resolveTimeLength(this);
   @override
   BlockConfigMixin get blockConfig => plPlayerController;
   @override
@@ -531,7 +543,10 @@ class VideoDetailController extends GetxController
   bool get isFullScreen => plPlayerController.isFullScreen.value;
   @override
   bool get autoPlay => _autoPlay.value;
-  set autoPlay(bool value) => _autoPlay.value = value;
+  set autoPlay(bool value) {
+    _autoPlay.value = value;
+    LazyPlayPrivacyPlugin.setPlaying(this, value);
+  }
   @override
   bool get preInitPlayer => plPlayerController.preInitPlayer;
   @override
@@ -673,7 +688,7 @@ class VideoDetailController extends GetxController
   void updatePlayer() {
     final currentVideoQa = this.currentVideoQa.value;
     if (currentVideoQa == null) return;
-    _autoPlay.value = true;
+    autoPlay = true;
     playedTime = plPlayerController.videoPlayerController?.state.position;
     plPlayerController
       ..isBuffering.value = false
@@ -695,11 +710,7 @@ class VideoDetailController extends GetxController
   }
 
   Future<void>? initPlayerIfNeeded(bool autoFullScreenFlag) {
-    if (_autoPlay.value ||
-        (plPlayerController.preInitPlayer && !plPlayerController.processing) &&
-            (isFileSource
-                ? true
-                : videoPlayerKey.currentState?.mounted == true)) {
+    if (_autoPlay.value || LazyPlayPrivacyPlugin.shouldPreInitPlayer(this)) {
       return playerInit(
         autoFullScreenFlag: autoFullScreenFlag && _autoPlay.value,
       );
@@ -711,6 +722,10 @@ class VideoDetailController extends GetxController
     bool? autoplay,
     bool autoFullScreenFlag = false,
   }) async {
+    final shouldPlay = autoplay ?? _autoPlay.value;
+    if (!isFileSource && shouldPlay) {
+      LazyPlayPrivacyPlugin.onPlayStarted(this);
+    }
     Duration? seek = defaultST ?? playedTime;
     if (seek == .zero) seek = null;
     seek ??= getFirstSegment();
@@ -726,7 +741,7 @@ class VideoDetailController extends GetxController
       aid: aid,
       bvid: bvid,
       cid: cid.value,
-      autoplay: autoplay ?? _autoPlay.value,
+      autoplay: shouldPlay,
       epid: isUgc ? null : epId,
       seasonId: isUgc ? null : seasonId,
       pgcType: isUgc ? null : pgcType,
@@ -840,10 +855,14 @@ class VideoDetailController extends GetxController
     }
 
     final result = await _getVideoUrl(VideoQuality.hdrVivid.code);
+    if (isClosed) return;
 
     if (result case Success(:final response)) {
       data = response;
-      if (data.dash != null) await _supplementVideoQualities();
+      if (data.dash != null) {
+        await _supplementVideoQualities();
+        if (isClosed) return;
+      }
 
       languages.value = data.language?.items;
       currLang.value = data.curLanguage;
@@ -1236,6 +1255,7 @@ class VideoDetailController extends GetxController
 
   @override
   void onClose() {
+    LazyPlayPrivacyPlugin.unregisterSession(heroTag);
     cid.close();
     if (isFileSource) {
       cacheLocalProgress();
@@ -1257,6 +1277,8 @@ class VideoDetailController extends GetxController
       cacheLocalProgress();
     }
 
+    data = PlayUrlModel();
+    LazyPlayPrivacyPlugin.resetSession(this);
     playedTime = null;
     defaultST = null;
     videoUrl = null;

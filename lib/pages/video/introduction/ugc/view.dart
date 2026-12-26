@@ -31,6 +31,7 @@ import 'package:PiliPlus/pages/video/introduction/ugc/widgets/action_item.dart';
 import 'package:PiliPlus/pages/video/introduction/ugc/widgets/page.dart';
 import 'package:PiliPlus/pages/video/introduction/ugc/widgets/season.dart';
 import 'package:PiliPlus/pages/video/introduction/ugc/widgets/ugc_intro_layout.dart';
+import 'package:PiliPlus/plugin/lazy_play_privacy/lazy_play_privacy_plugin.dart';
 import 'package:PiliPlus/utils/app_scheme.dart';
 import 'package:PiliPlus/utils/bili_colors.dart';
 import 'package:PiliPlus/utils/date_utils.dart';
@@ -154,7 +155,10 @@ class _UgcIntroPanelState extends State<UgcIntroPanel> {
                         introController
                           ..status.value = true
                           ..queryVideoIntro();
-                        if (videoDetailCtr.videoUrl.isNullOrEmpty &&
+                        if (LazyPlayPrivacyPlugin.shouldQueryVideoUrlOnInit(
+                              videoDetailCtr,
+                            ) &&
+                            videoDetailCtr.videoUrl.isNullOrEmpty &&
                             !videoDetailCtr.isQuerying) {
                           videoDetailCtr.queryVideoUrl();
                         }
@@ -575,7 +579,7 @@ class _UgcIntroPanelState extends State<UgcIntroPanel> {
                             .plPlayerController
                             .enableSponsorBlock) {
                           final duration =
-                              videoDetailCtr.data.timeLength ??
+                              videoDetailCtr.timeLength ??
                               videoDetailCtr
                                   .plPlayerController
                                   .durationInMilliseconds;
